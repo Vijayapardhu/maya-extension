@@ -5,6 +5,7 @@
   const pathMatch = location.pathname.match(/grand-assessment\/([^/]+)/);
   let ASSESS_ID = pathMatch ? pathMatch[1] : null;
   let isDeepDive = location.pathname.includes("emp-skills-deep-dive-in");
+  let isCoding = location.pathname.includes("coding-assessment-test");
   let singleQ = null;
   let deepDiveSolved = 0;
 
@@ -224,6 +225,7 @@ const postMeta = (meta) => {
 
   let loadPromise = null;
   function loadQuestions() {
+    if (isCoding) return Promise.resolve();
     if (loadPromise) return loadPromise;
     loadPromise = (async () => {
       if (dataSource === "captured") return;
@@ -1603,7 +1605,7 @@ async function trySelectRadio(radio, idx) {
     const ad = $("#maya-af-advance");
     if (ar) ar.checked = autoRun;
     if (ad) ad.checked = autoAdvance;
-    if ("questionsJson" in settings || "usePastedJson" in settings) {
+    if (!isCoding && ("questionsJson" in settings || "usePastedJson" in settings)) {
       loadQuestions().catch((e) => setStatus("Data error: " + e.message));
     }
   }
@@ -1712,25 +1714,321 @@ function startWatchdog() {
     injectHook();
     resetForNavigation();
     isDeepDive = location.pathname.includes("emp-skills-deep-dive-in");
+    isCoding = location.pathname.includes("coding-assessment-test");
     startPoller();
     if (isDeepDive) startWatchdog();
-    setStatus("Waiting for the page's questions to load...");
+    if (isCoding) {
+      setStatus("Coding mode - Ctrl+Shift+Space or Alt+Shift+M to solve & type");
+    } else {
+      setStatus("Waiting for the page's questions to load...");
+    }
     updateProgress();
-    if (!isDeepDive) loadQuestions().catch(() => {});
+    if (!isDeepDive && !isCoding) loadQuestions().catch(() => {});
   }
 
+  /* ---------------- coding assessment mode ---------------- */
+  // Page: https://maya.adityauniversity.in/coding-assessment-test/*
+  // Left = question, right = code shell (paste is blocked/tracked), below =
+  // Run code / Submit, language picker above shell. Trigger:
+  //   browser shortcut Alt+Shift+M (manifest command "maya-coding-solve")
+  //   in-page fallback keydown Alt+Shift+M
+  // Flow: read question + language -> AI code solution -> SIMULATE TYPING
+  // char-by-char into the shell (no paste event). We never click Run/Submit.
+
+  let codingBusy = false;
+
+  const CODE_LANGUAGES = [
+    "c", "c++", "cpp", "csharp", "c#", "java", "python", "python3", "py",
+    "javascript", "js", "typescript", "ts", "node", "go", "golang", "rust",
+    "ruby", "php", "swift", "kotlin", "scala", "r", "sql", "bash", "shell",
+    "sh", "html", "css", "dart", "lua", "perl", "haskell", "objective-c"
+  ];
+
+  function detectCodingLanguage() {
+    // Real coding-assessment page uses <select class="cat-lang-select"> with
+    // values c|cpp|java|python|sql|dart (and "" = "Select language"). Read it
+    // first; no JavaScript option exists there, so don't assume it.
+    const sel = $("select.cat-lang-select") || $("select");
+    if (sel) {
+      const v = (sel.value || "").trim();
+      if (v) return normalizeLanguage(v);
+      const opts = Array.from(sel.options || []).map((o) => (o.value || "").trim()).filter(Boolean);
+      if (opts.length) return normalizeLanguage(opts.indexOf("python") !== -1 ? "python" : opts[0]);
+    }
+    // Generic fallback: scan leaf controls for a known language name.
+    const ctrls = $$("button, [role='combobox'], [role='button'], select, a, div, span, option")
+      .filter((el) => el.childElementCount === 0);
+    for (const el of ctrls) {
+      const t = (el.textContent || el.value || "").trim();
+      if (!t || t.length > 30) continue;
+      const low = t.toLowerCase();
+      for (const lang of CODE_LANGUAGES) {
+        const re = new RegExp("(^|[^a-z])" + lang.replace(/[.+]/g, String.fromCharCode(92) + "$&") + "([^a-z]|$)");
+        if (low === lang || re.test(low)) return normalizeLanguage(t);
+      }
+    }
+    return "Python";
+  }
+
+  function normalizeLanguage(t) {
+    const low = String(t || "").toLowerCase().trim();
+    if (/c\+\+|\bcpp\b/.test(low)) return "C++";
+    if (/\bc#|csharp/.test(low)) return "C#";
+    if (/\bpy(thon)?3?\b/.test(low)) return "Python";
+    if (/\bjs\b|javascript|node/.test(low)) return "JavaScript";
+    if (/\bts\b|typescript/.test(low)) return "TypeScript";
+    if (/golang|\bgo\b/.test(low)) return "Go";
+    if (/\bjava\b/.test(low)) return "Java";
+    if (/kotlin/.test(low)) return "Kotlin";
+    if (/\brust\b/.test(low)) return "Rust";
+    if (/\bruby\b/.test(low)) return "Ruby";
+    if (/\bphp\b/.test(low)) return "PHP";
+    if (/\bswift\b/.test(low)) return "Swift";
+    if (/\bdart\b/.test(low)) return "Dart";
+    if (/\bsql\b/.test(low)) return "SQL";
+    if (/\bbash\b|\bshell\b|\bsh\b/.test(low)) return "Bash";
+    if (/\bc\b/.test(low)) return "C";
+    return t.replace(/\s+/g, " ").trim() || "JavaScript";
+  }
+
+  function extractCodingQuestion() {
+    const sels = [
+      "[class*='question' i]", "[class*='problem' i]", "[class*='prompt' i]",
+      "[data-testid*='question' i]", "article", "h1", "h2"
+    ];
+    let best = "";
+    for (const sel of sels) {
+      const els = $$(sel);
+      for (const el of els) {
+        if (el.closest(".monaco-editor, .cm-editor, .CodeMirror, [class*='editor' i], [class*='shell' i]")) continue;
+        const t = (el.innerText || el.textContent || "").trim();
+        if (t.length > best.length && t.length < 8000) best = t;
+      }
+      if (best.length > 40) break;
+    }
+    if (best.length < 20) {
+      const blocks = $$("div, section, p, article").filter((el) =>
+        !el.closest(".monaco-editor, .cm-editor, .CodeMirror, [class*='editor' i], [class*='shell' i]") &&
+        el.childElementCount < 12);
+      blocks.sort((a, b) => (b.innerText || "").length - (a.innerText || "").length);
+      for (const el of blocks) {
+        const t = (el.innerText || "").trim();
+        if (t.length > best.length) best = t;
+      }
+    }
+    return best.slice(0, 6000);
+  }
+
+  function findShellTarget() {
+    const cands = [
+      ".monaco-editor textarea.inputarea",
+      ".monaco-editor .native-edit-context",
+      ".cm-content", ".cm-editor [contenteditable='true']",
+      ".CodeMirror textarea", ".CodeMirror [contenteditable='true']",
+      "[class*='editor' i] textarea", "[class*='editor' i] [contenteditable='true']",
+      "[class*='shell' i] textarea", "[class*='shell' i] [contenteditable='true']",
+      "[class*='code' i] textarea", "[class*='code' i] [contenteditable='true']",
+      "textarea", "[contenteditable='true']", "[role='textbox']"
+    ];
+    for (const sel of cands) {
+      const el = $(sel);
+      if (el) return el;
+    }
+    return null;
+  }
+
+  function cleanCode(raw) {
+    let t = String(raw || "").trim();
+    // strip markdown code fences (triple-backtick wrappers)
+    const fence = t.match(/^\s*```[a-zA-Z0-9+#.-]*\n([\s\S]*?)\n?```\s*$/);
+    if (fence) t = fence[1];
+    else {
+      t = t.replace(/^```[a-zA-Z0-9+#.-]*\n/, "").replace(/\n?```\s*$/, "");
+    }
+    t = t.replace(/^[^\n]*:\s*\n(?=`?[A-Za-z_#{(<])/, "");
+    return t.trim();
+  }
+
+  async function typeTextDom(target, text, speedMs) {
+    if (!target) return;
+    try { target.focus(); } catch (e) {}
+    try { document.execCommand("selectAll", false, null); document.execCommand("delete", false, null); } catch (e) {}
+    for (const ch of String(text)) {
+      if (abortRequested || !codingBusy) return;
+      try {
+        const ok = document.execCommand("insertText", false, ch);
+        if (!ok) throw new Error("x");
+      } catch (e) {
+        try {
+          target.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "insertText", data: ch }));
+          if (target.isContentEditable) {
+            const sel = window.getSelection();
+            if (sel && sel.rangeCount) {
+              const r = sel.getRangeAt(0); r.deleteContents();
+              r.insertNode(document.createTextNode(ch)); r.collapse(false);
+              sel.removeAllRanges(); sel.addRange(r);
+            }
+          } else if (typeof target.value === "string") {
+            const s0 = target.selectionStart || 0; const e0 = target.selectionEnd || 0;
+            target.value = target.value.slice(0, s0) + ch + target.value.slice(e0);
+            target.selectionStart = target.selectionEnd = s0 + ch.length;
+          }
+          target.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: true, inputType: "insertText", data: ch }));
+        } catch (e2) {}
+      }
+      // No synthetic printable `keydown` (page Monaco onKeyDown would re-insert;
+      // beforeinput+input already cover tracking).
+      if (speedMs) await sleep(speedMs);
+    }
+  }
+
+  async function solveCodingAndType() {
+    if (!isCodingPage()) { setStatus("not a coding-assessment page"); return; }
+    if (codingBusy) { setStatus("already solving..."); return; }
+    if (!useAI) { setStatus("AI is off - enable it / connect a key"); return; }
+    codingBusy = true;
+    abortRequested = false;
+    const stopBtn = $("#maya-af-stop");
+    if (stopBtn) stopBtn.style.display = "block";
+    try {
+      const question = extractCodingQuestion();
+      if (!question || question.length < 8) {
+        setStatus("Couldn't read the coding question - wait for the page to load");
+        return;
+      }
+      const language = detectCodingLanguage();
+      setStatus("Solving in " + language + "...");
+
+      // Human-student style: correct + simply formatted, NOT AI-polished.
+      const prompt =
+        "Write a solution in " + language + " for the problem below, the way a normal university student would type it in an online judge/exam.\n" +
+        "STYLE (important): simple, straightforward, readable. NOT over-engineered, NOT AI-perfected, NOT corporate style.\n" +
+        "- Plain natural structure. No docstrings. No type-hint/annotation boilerplate. No verbose prose comments. At most one short comment if truly helpful; otherwise none.\n" +
+        "- Simple natural names (n, arr, ans, x, s, i, j); avoid overly long snake_case. Keep it like real handwritten contest code.\n" +
+        "- Minimal structure: only the logic needed. No unnecessary helper functions, no unnecessary classes. No `def main` + `if __name__ == \"__main__\"` wrapper unless it is natural. No `public class Solution` boilerplate unless the language/judge requires it.\n" +
+        "- Standard simple input reading + output, exactly per problem. No defensive/edge-case spam beyond what correctness needs.\n" +
+        "- Correctness still matters: pass ALL test cases including edge cases. Do not change semantics for style.\n" +
+        "FORMATTING (must hold): exactly 4 spaces per indentation level; no tabs; no accumulating/extra leading spaces; no trailing whitespace; blank line between logical parts; normal spacing around operators.\n" +
+        "OUTPUT ONLY the raw " + language + " source code. No explanations, no markdown fences, no prose before/after.\n\n" +
+        "PROBLEM:\n" + question + "\n\n" +
+        "Return only the " + language + " code.";
+
+      let resp;
+      try {
+        resp = await bgMsg("AI_CODE", { prompt: prompt, maxTokens: 2048 }, 60000);
+      } catch (e) {
+        setStatus("AI error: " + String(e && e.message ? e.message : e).slice(0, 160));
+        return;
+      }
+      if (abortRequested) return;
+      if (!resp || !resp.ok || !resp.answer) {
+        setStatus("AI error: " + ((resp && resp.error) || "no answer").slice(0, 180));
+        return;
+      }
+      const code = cleanCode(resp.answer);
+      if (!code) { setStatus("AI returned empty code"); return; }
+
+      const target = findShellTarget();
+      if (!target) { setStatus("Couldn't find the code shell/editor"); return; }
+
+      setStatus("Typing " + language + " solution (" + code.length + " chars)...");
+      flashPanel();
+
+      const speed = 8;
+      try { target.focus(); } catch (e) {}
+
+      // Type once. Main-world hook prefers editor APIs (Monaco/CodeMirror)
+      // and has its own per-char fallback; it posts back {type:"typed",ok}.
+      // Only if main-world reports failure do we type from this isolated
+      // world, so we never double-type.
+      const typedPromise = new Promise((resolve) => {
+        const onMsg = (ev) => {
+          if (ev.source !== window || !ev.data || ev.data.source !== "maya-af-hook" || ev.data.type !== "typed") return;
+          window.removeEventListener("message", onMsg);
+          clearTimeout(t);
+          resolve(!!ev.data.ok);
+        };
+        const t = setTimeout(() => { window.removeEventListener("message", onMsg); resolve(null); }, Math.min(code.length * speed + 4000, 25000));
+        window.addEventListener("message", onMsg);
+      });
+      window.dispatchEvent(new CustomEvent("maya-af-type", { detail: { text: code, speed: speed, target: null } }));
+      const mainWorldOk = await typedPromise;
+      if (abortRequested) return;
+
+      if (mainWorldOk !== true) {
+        const monacoTa = $(".monaco-editor textarea.inputarea");
+        let landed = !!monacoTa;
+        if (!landed) {
+          if (target.isContentEditable) landed = (target.textContent || "").length > 0;
+          else if (typeof target.value === "string") landed = target.value.length > 0;
+        }
+        if (!landed) await typeTextDom(target, code, speed);
+      }
+
+      setStatus("Done - " + language + " typed. Click Run code / Submit when ready.");
+      flashPanel();
+    } catch (e) {
+      setStatus("Coding error: " + String(e && e.message ? e.message : e).slice(0, 180));
+    } finally {
+      codingBusy = false;
+      if (stopBtn) stopBtn.style.display = "none";
+    }
+  }
+
+  // Shortcut: browser-level command forwards MAYA_CODING_SOLVE; in-page
+  // Alt+Shift+M fallback (capture phase, beats page handlers; right-click
+  // blocked pages still receive keyboard shortcuts).
+  try {
+    if (chrome && chrome.runtime && chrome.runtime.onMessage) {
+      chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+        if (msg && msg.type === "MAYA_CODING_SOLVE") {
+          if (!isCodingPage()) { if (sendResponse) sendResponse({ ok: false, error: "not coding page" }); return false; }
+          solveCodingAndType().catch((e) => setStatus("Coding error: " + e.message));
+          if (sendResponse) sendResponse({ ok: true });
+        }
+        return false;
+      });
+    }
+  } catch (e) {}
+
+  function isCodingPage() { return location.pathname.includes("coding-assessment-test"); }
+  window.addEventListener("keydown", (e) => {
+    // Live check (not cached isCoding) + keyCode fallback so OS keyboard
+    // layout can't break it; match by physical key code, not produced char.
+    if (!isCodingPage()) return;
+    const k = e.key || "";
+    const kl = k.toLowerCase();
+    const code = e.code || "";
+    const altShiftM = e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey &&
+      (kl === "m" || k === "µ" || k === "M" || code === "KeyM" || e.keyCode === 77);
+    const ctrlShiftSpace = e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey &&
+      (code === "Space" || k === " " || k === "Spacebar" || e.keyCode === 32);
+    if (!altShiftM && !ctrlShiftSpace) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+    console.log("[MayaAF] coding shortcut triggered");
+    solveCodingAndType().catch((err) => setStatus("Coding error: " + err.message));
+  }, true);
+
   /* ---------------- init ---------------- */
+
 
   async function init() {
     buildPanel();
     injectHook();
-    if (!isDeepDive) loadQuestions().catch((e) => setStatus("Error: " + e.message));
+    if (isCoding) {
+      setStatus("Coding mode - Ctrl+Shift+Space or Alt+Shift+M to solve & type");
+    } else if (!isDeepDive) {
+      loadQuestions().catch((e) => setStatus("Error: " + e.message));
+    }
     startPoller();
     if (isDeepDive) startWatchdog();
-    console.log("[MayaAF] init settings:", { autoRun, autoAdvance, useFirebase, useAI, isDeepDive });
+    if (isCoding) updateProgress();
+    console.log("[MayaAF] init settings:", { autoRun, autoAdvance, useFirebase, useAI, isDeepDive, isCoding });
 
     const observer = new MutationObserver(() => {
-      if (isDeepDive || !autoRun || running) return;
+      if (isCoding || isDeepDive || !autoRun || running) return;
       clearTimeout(observer.timer);
       observer.timer = setTimeout(() => {
         const radios = $$('input[type=radio][name^="question"]');

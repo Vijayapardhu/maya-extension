@@ -985,6 +985,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  // Raw AI completion for the coding-assessment flow. Returns full text
+  // (e.g. a code solution) without the multiple-choice matching used by
+  // OPENROUTER_ANSWER.
+  if (msg.type === "AI_CODE") {
+    (async () => {
+      try {
+        await ensureConfig();
+        const result = await callAI(msg.prompt, 1, msg.maxTokens || 2048);
+        if (!result.ok) { sendResponse({ ok: false, error: result.error }); return; }
+        sendResponse({ ok: true, answer: result.answer, raw: result.raw, model: result.model, provider: result.provider });
+      } catch (e) {
+        sendResponse({ ok: false, error: String(e && e.message ? e.message : e) });
+      }
+    })();
+    return true;
+  }
+
   // Connection check: runs one real command with the *pending* settings.
   // The popup only saves them when this comes back ok.
   if (msg.type === "AI_TEST") {
@@ -1112,4 +1129,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     })();
     return true;
   }
+});
+
+// Browser-level shortcut (manifest command 'maya-coding-solve'). Registered
+// once at top level, OUTSIDE the onMessage handler. Fires even when the
+// active page blocks right-click and swallows key events.
+chrome.commands.onCommand.addListener((command) => {
+  if (command !== "maya-coding-solve") return;
+  try {
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      const tab = tabs && tabs[0];
+      if (!tab || typeof tab.id !== "number") return;
+      chrome.tabs.sendMessage(tab.id, { type: "MAYA_CODING_SOLVE" }, () => void chrome.runtime.lastError);
+    });
+  } catch (e) {}
 });
