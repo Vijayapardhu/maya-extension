@@ -1,0 +1,88 @@
+name: Release Extension
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.3.13). Defaults to manifest version prefixed with v.'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        run: |
+          MANIFEST_VERSION=$(node -p "require('./manifest.json').version")
+          echo "manifest_version=$MANIFEST_VERSION" >> "$GITHUB_OUTPUT"
+          if [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          elif [ -n "$GITHUB_REF_NAME" ] && [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="v$MANIFEST_VERSION"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          # On a real tag push, fail fast if tag != manifest version
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "$GITHUB_REF_NAME" != "v$MANIFEST_VERSION" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match manifest version v$MANIFEST_VERSION"
+            exit 1
+          fi
+
+      - name: Syntax check
+        run: |
+          node --check background.js
+          node --check content.js
+          node --check popup.js
+          node --check hook-injected.js
+          node --check hook.js
+          node --check firebase-config.js
+          node -e "JSON.parse(require('fs').readFileSync('manifest.json','utf8'));console.log('manifest ok')"
+
+      - name: Zip extension
+        run: |
+          zip -r maya-autofill-extension-${{ steps.ver.outputs.tag }}.zip \
+            manifest.json \
+            background.js \
+            content.js \
+            firebase-config.js \
+            hook-injected.js \
+            hook.js \
+            popup.html \
+            popup.js \
+            questions-template.json \
+            README.md \
+            setup.md \
+            icons/
+
+      - name: Verify zip contents
+        run: unzip -l maya-autofill-extension-${{ steps.ver.outputs.tag }}.zip
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Maya AutoPilot ${{ steps.ver.outputs.tag }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: maya-autofill-extension-${{ steps.ver.outputs.tag }}.zip
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: maya-autofill-extension-${{ steps.ver.outputs.tag }}
+          path: maya-autofill-extension-${{ steps.ver.outputs.tag }}.zip
