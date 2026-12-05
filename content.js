@@ -1903,11 +1903,13 @@ function startWatchdog() {
       const prompt =
         "Write a solution in " + language + " for the problem below, the way a normal university student would type it in an online judge/exam.\n" +
         "STYLE (important): simple, straightforward, readable. NOT over-engineered, NOT AI-perfected, NOT corporate style.\n" +
-        "- Plain natural structure. No docstrings. No type-hint/annotation boilerplate. No verbose prose comments. At most one short comment if truly helpful; otherwise none.\n" +
+        "- Plain natural structure. No docstrings. No type-hint/annotation boilerplate. NO COMMENTS AT ALL - not a single comment line, no inline comments, no trailing notes. The code must read clean with zero comments.\n" +
         "- Simple natural names (n, arr, ans, x, s, i, j); avoid overly long snake_case. Keep it like real handwritten contest code.\n" +
         "- Minimal structure: only the logic needed. No unnecessary helper functions, no unnecessary classes. No `def main` + `if __name__ == \"__main__\"` wrapper unless it is natural. No `public class Solution` boilerplate unless the language/judge requires it.\n" +
         "- Standard simple input reading + output, exactly per problem. No defensive/edge-case spam beyond what correctness needs.\n" +
+        "- NO `import sys`. Do not use `sys.stdin`, `sys.stdin.read`, `sys.stdout`, or any `sys.` at all. Read input with plain `input()` (Python) / standard non-sys reading for the language; write with `print(...)`. For Python reading everything, use `input().split()` per line or a simple loop, NOT `sys.stdin.read()`.\n" +
         "- Correctness still matters: pass ALL test cases including edge cases. Do not change semantics for style.\n" +
+        "- READ THE INPUT FORMAT EXACTLY. Parse fields in the order given; never swap two fields (e.g. height vs width, row vs col); use 0-based vs 1-based exactly as the problem states for input AND output; do not add or subtract 1 unless the problem says so; compute totals over the correct quantity. Re-check your parsing against the sample.\n" +
         "FORMATTING (must hold): exactly 4 spaces per indentation level; no tabs; no accumulating/extra leading spaces; no trailing whitespace; blank line between logical parts; normal spacing around operators.\n" +
         "OUTPUT ONLY the raw " + language + " source code. No explanations, no markdown fences, no prose before/after.\n\n" +
         "PROBLEM:\n" + question + "\n\n" +
