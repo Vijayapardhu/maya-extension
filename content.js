@@ -1378,12 +1378,39 @@ async function trySelectRadio(radio, idx) {
     flashTimer = setTimeout(() => p.classList.remove("maya-af-flash"), 550);
   }
 
+  // ---- process/progress indicator ----
+  function setProgress(pct, show) {
+    const wrap = $("#maya-af-progress-wrap");
+    const bar = $("#maya-af-progress");
+    if (!wrap || !bar) return;
+    if (show === false) { wrap.style.display = "none"; bar.style.width = "0%"; return; }
+    wrap.style.display = "block";
+    const p = Math.max(0, Math.min(100, Math.round(pct)));
+    bar.style.width = p + "%";
+  }
+
+  // listen for per-character progress from the main-world typing hook
+  window.addEventListener("message", (ev) => {
+    if (!ev || ev.source !== window) return;
+    const d = ev.data || {};
+    if (d.source !== "maya-af-hook") return;
+    if (d.type === "typing-progress") {
+      const total = d.total || 0; const done = d.done || 0;
+      const pct = total ? (done / total) * 100 : 0;
+      setProgress(pct, true);
+      setStatus("Typing... " + done + "/" + total + " chars (" + Math.round(pct) + "%)");
+    } else if (d.type === "typed") {
+      setProgress(100, true);
+      setTimeout(() => setProgress(100, false), 800);
+    }
+  });
+
   function setStatus(msg) {
     const el = $("#maya-af-status");
     if (el) el.textContent = msg;
     const dot = $("#maya-af-dot");
-    if (!dot) return;
     const m = String(msg).toLowerCase();
+    if (!dot) return;
     if (m.includes("error") || m.includes("not found") || m.includes("fail") || m.includes("miss") || m.includes("stays empty")) {
       dot.className = "maya-af-dot err";
     } else if (m.includes("wait") || m.includes("loading") || m.includes("captured") || m.includes("waiting")) {
@@ -1476,6 +1503,9 @@ async function trySelectRadio(radio, idx) {
             <div class="maya-af-statusrow">
               <span id="maya-af-dot" class="maya-af-dot wait"></span>
               <div id="maya-af-status">Loading...</div>
+            </div>
+            <div id="maya-af-progress-wrap" style="display:none;margin-top:6px;height:6px;border-radius:99px;background:rgba(255,255,255,.12);overflow:hidden">
+              <div id="maya-af-progress" style="height:100%;width:0%;background:#fff;border-radius:99px;transition:width .08s linear"></div>
             </div>
             <div class="maya-af-bar"><div id="maya-af-barfill"></div></div>
             <div id="maya-af-progress"></div>

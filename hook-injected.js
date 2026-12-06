@@ -188,8 +188,13 @@ const postMeta = (meta) => {
         // type char-by-char via Monaco's own 'type' command (no paste event).
         // We type the exact 4-space indentation ourselves; autoIndent=none
         // prevents doubling it. Unicode-safe (for..of over code points).
+        // Emit live per-character progress for the Maya panel indicator.
+        const totalChars = [...full].length;
+        let doneChars = 0;
         for (const ch of full) {
           ed.trigger("keyboard", "type", { text: ch });
+          doneChars++;
+          try { window.postMessage({ source: "maya-af-hook", type: "typing-progress", done: doneChars, total: totalChars }, "*"); } catch (e) {}
           if (speedMs) await sleep(speedMs);
         }
         // restore page's original auto-indent preference
